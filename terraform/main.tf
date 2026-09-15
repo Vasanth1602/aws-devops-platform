@@ -95,14 +95,10 @@ resource "aws_security_group" "ec2" {
     cidr_blocks = ["0.0.0.0/0"]
   }
 
-  # SSH — open for CI/CD deployment (trade-off documented in README)
-  ingress {
-    description = "SSH"
-    from_port   = 22
-    to_port     = 22
-    protocol    = "tcp"
-    cidr_blocks = ["0.0.0.0/0"]
-  }
+  # CKV_AWS_24 REMEDIATION: SSH ingress from 0.0.0.0/0 removed.
+  # EC2 management is available via AWS Systems Manager Session Manager.
+  # AmazonSSMManagedInstanceCore is already attached to the EC2 IAM role.
+  # To re-enable SSH, restrict cidr_blocks to a known, specific IP range.
 
   # Allow all outbound (required for package installs, Docker pulls)
   egress {
@@ -177,6 +173,14 @@ resource "aws_instance" "app" {
   iam_instance_profile   = aws_iam_instance_profile.ec2.name
 
   user_data = file("${path.module}/user_data.sh")
+
+  # CKV_AWS_79 REMEDIATION: Require IMDSv2 tokens.
+  # http_tokens = "required" disables IMDSv1.
+  # http_endpoint = "enabled" keeps IMDS accessible (required by the CloudWatch Agent).
+  metadata_options {
+    http_endpoint = "enabled"
+    http_tokens   = "required"
+  }
 
   root_block_device {
     volume_size           = 30
@@ -417,6 +421,83 @@ resource "aws_cloudwatch_metric_alarm" "status_check" {
 
   tags = {
     Name        = "${var.project_name}-status-check-alarm"
+    Environment = var.environment
+    Project     = var.project_name
+  }
+}
+
+# ============================================================
+# VPC FLOW LOGS — CKV2_AWS_11 REMEDIATION
+# ============================================================
+
+# CloudWatch Log Group to receive VPC flow log records
+resource "aws_cloudwatch_log_group" "vpc_flow_logs" {
+  name              = "/aws/vpc/flow-logs/${var.project_name}"
+  retention_in_days = 7
+
+  tags = {
+    Name        = "${var.project_name}-vpc-flow-logs"
+    Environment = var.environment
+    Project     = var.project_name
+  }
+}
+
+# IAM role that allows the VPC Flow Logs service to publish to CloudWatch Logs
+resource "aws_iam_role" "vpc_flow_logs" {
+  name = "${var.project_name}-vpc-flow-logs-role"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Action = "sts:AssumeRole"
+        Effect = "Allow"
+        Principal = {
+          Service = "vpc-flow-logs.amazonaws.com"
+        }
+      }
+    ]
+  })
+
+  tags = {
+    Name        = "${var.project_name}-vpc-flow-logs-role"
+    Environment = var.environment
+    Project     = var.project_name
+  }
+}
+
+# Inline policy granting the minimum permissions to write flow log records
+resource "aws_iam_role_policy" "vpc_flow_logs" {
+  name = "${var.project_name}-vpc-flow-logs-policy"
+  role = aws_iam_role.vpc_flow_logs.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = [
+          "logs:CreateLogGroup",
+          "logs:CreateLogStream",
+          "logs:PutLogEvents",
+          "logs:DescribeLogGroups",
+          "logs:DescribeLogStreams"
+        ]
+        Resource = "*"
+      }
+    ]
+  })
+}
+
+# VPC Flow Log — captures ALL traffic (ACCEPT + REJECT) for the VPC
+resource "aws_flow_log" "vpc" {
+  vpc_id          = aws_vpc.main.id
+  traffic_type    = "ALL"
+  iam_role_arn    = aws_iam_role.vpc_flow_logs.arn
+  log_destination = aws_cloudwatch_log_group.vpc_flow_logs.arn
+
+  tags = {
+    Name        = "${var.project_name}-vpc-flow-log"
     Environment = var.environment
     Project     = var.project_name
   }

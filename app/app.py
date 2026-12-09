@@ -60,7 +60,7 @@ def index():
     return jsonify({
         "app": APP_NAME,
         "status": "running",
-        "message": "Welcome to AWS DevOps Platform"
+        "message": "Welcome to AWS DevOps Platform — CI/CD demo v1"
     })
 
 
